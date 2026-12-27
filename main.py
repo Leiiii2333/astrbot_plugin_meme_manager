@@ -727,6 +727,27 @@ class MemeSender(
                 str(exc),
             )
 
+    async def _prepare_reply_provider(
+        self, event: AstrMessageEvent | None
+    ) -> object | None:
+        """异步解析并缓存当前会话的回复模型 Provider，避免调用已弃用的同步接口。"""
+        if event is None:
+            return None
+        provider = None
+        try:
+            selected = event.get_extra("selected_provider")
+            if isinstance(selected, str) and selected:
+                provider = self.context.get_provider_by_id(selected)
+            else:
+                get_async = getattr(self.context, "get_using_provider_async", None)
+                if callable(get_async):
+                    provider = await get_async(umo=event.unified_msg_origin)
+        except Exception:
+            provider = None
+        if hasattr(event, "set_extra"):
+            event.set_extra("meme_manager_reply_provider", provider)
+        return provider
+
     def _reply_model_supports_tools(
         self, event: AstrMessageEvent | None, *, require_image_input: bool = False
     ) -> bool:
@@ -743,11 +764,10 @@ class MemeSender(
             return not require_image_input
         try:
             selected = event.get_extra("selected_provider")
-            provider = (
-                self.context.get_provider_by_id(selected)
-                if isinstance(selected, str) and selected
-                else self.context.get_using_provider(event.unified_msg_origin)
-            )
+            if isinstance(selected, str) and selected:
+                provider = self.context.get_provider_by_id(selected)
+            else:
+                provider = event.get_extra("meme_manager_reply_provider")
             required = ("tool_use", "image") if require_image_input else ("tool_use",)
             return provider_supports_modalities(
                 provider,
@@ -1053,6 +1073,7 @@ class MemeSender(
         self, req: ProviderRequest, event: AstrMessageEvent | None = None
     ) -> None:
         semantic_mode = ""
+        await self._prepare_reply_provider(event)
         supports_tools = self._reply_model_supports_tools(event)
         tool_only = getattr(self, "meme_tool_only", False)
         tool_only_fallback = tool_only and not supports_tools
